@@ -1,9 +1,11 @@
 import { XMLParser } from "fast-xml-parser";
 import { SyntaxValidator } from "fast-xml-validator";
+import { decodeHTMLStrict } from "entities";
 
 import { t } from "../i18n";
 import type { ParsedItem } from "../models/domain";
 import { cleanTitleText } from "../models/title-text";
+import { feedSummaryQuality } from "../models/feed-summary";
 import { isCorrectionTitle } from "../models/publication-notice";
 import {
   canonicalizeLink,
@@ -32,6 +34,7 @@ export const MAX_FEED_XML_BYTES = 10 * 1024 * 1024;
 
 const ITEM_CONTENT_FIELDS = [
   "summary",
+  "dc:description",
   "description",
   "content",
   "content:encoded",
@@ -47,7 +50,8 @@ const parser = new XMLParser({
   textNodeName: "#text",
   trimValues: true,
   processEntities: true,
-  stopNodes: ["*.title"],
+  // Keep embedded XHTML in order rather than discarding child elements.
+  stopNodes: ["*.title", ...ITEM_CONTENT_FIELDS.map((field) => `*.${field}`)],
 });
 const xmlValidator = new SyntaxValidator({ multipleRoots: false });
 export function parseFeed(
@@ -143,13 +147,19 @@ function entryToItem(
   fallbackJournal: string,
 ): ParsedItem {
   const title = cleanTitleText(textValue(entry.title));
-  const contentValues = ITEM_CONTENT_FIELDS.map((field) => entry[field]);
+  const contentValues = ITEM_CONTENT_FIELDS.flatMap((field) =>
+    arrayValue(entry[field]).map((value) => unpackContent(textValue(value))),
+  );
   const imageUrl = extractImageUrl(entry, contentValues);
-  const rawSummary = firstText(...contentValues);
-  const summary = stripHtml(rawSummary);
+  const summaries = contentValues.map(stripFeedContent).filter(Boolean);
+  const summary = summaries.reduce((best, candidate) =>
+    !best || feedSummaryQuality(candidate, title) > feedSummaryQuality(best, title)
+      ? candidate
+      : best,
+  "");
   const link = canonicalizeLink(extractLink(entry));
-  const journal = extractJournal(entry, summary);
-  const authors = extractAuthors(entry, summary);
+  const journal = extractJournal(entry, summaries);
+  const authors = extractAuthors(entry, summaries);
   const pubDate = parseDate(
     firstText(
       entry.pubDate,
@@ -157,16 +167,26 @@ function entryToItem(
       entry.updated,
       entry.date,
       entry["dc:date"],
-    ),
+      entry["prism:publicationDate"],
+      entry["prism:coverDate"],
+    ) || findExplicitOnlineDate(summaries),
   );
   const correction = isCorrectionTitle(title);
-  const year = pubDate.slice(0, 4) || (correction ? "" : inferYear(title, summary));
-  const doi = findDoi(
-    firstText(entry.doi, entry["dc:identifier"], entry.id, entry.guid),
+  const dateYear = pubDate.slice(0, 4);
+  const year = dateYear || (correction ? "" : inferYear(title, summaries[0] ?? ""));
+  const structuredDoi = findDoi(
+    textValue(entry.doi),
+    textValue(entry["prism:doi"]),
+    textValue(entry["dc:identifier"]),
+  );
+  const doi = structuredDoi || findDoi(
+    textValue(entry.id),
+    textValue(entry.guid),
     link,
     correction ? "" : title,
-    correction ? "" : summary,
-  );
+  ) || (correction ? "" : findDoi(...summaries.map((value) =>
+    labeledMetadata(value, "DOI", "Source|Journal|Authors?|Published"),
+  )));
   return {
     stableGuid: stableGuid({
       title,
@@ -188,6 +208,39 @@ function entryToItem(
     summary,
     imageUrl: imageUrl || undefined,
   };
+}
+
+function unpackContent(value: string): string {
+  let text = value.replace(/<!\[CDATA\[([^]*?)\]\]>/g, "$1");
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = decodeHTMLStrict(text);
+    if (next === text) {
+      break;
+    }
+    text = next;
+  }
+  return text;
+}
+
+function stripFeedContent(value: string): string {
+  return value
+    .replace(/<!--[^]*?-->/g, " ")
+    .replace(/<(script|style)\b[^>]*>[^]*?<\/\1\s*>/gi, " ")
+    .replace(/<\/?[a-z][\w:.-]*(?:\s[^<>]*?)?\s*\/?>/gi, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function findExplicitOnlineDate(summaries: string[]): string {
+  for (const summary of summaries) {
+    const date = summary.match(
+      /^Publication date:\s*Available online\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})(?=\s|$)/iu,
+    )?.[1];
+    if (date && Number.isFinite(Date.parse(date + " UTC"))) {
+      return date + " UTC";
+    }
+  }
+  return "";
 }
 
 function extractImageUrl(
@@ -355,7 +408,7 @@ function decodeHtmlAttribute(value: string): string {
     .replace(/&gt;/gi, ">");
 }
 
-function extractJournal(entry: XmlNode, summary: string): string {
+function extractJournal(entry: XmlNode, summaries: string[]): string {
   const structured = firstText(
     entry.journal,
     entry["prism:publicationName"],
@@ -366,11 +419,11 @@ function extractJournal(entry: XmlNode, summary: string): string {
   if (structured) {
     return structured;
   }
-  return labeledMetadata(
+  return firstText(...summaries.map((summary) => labeledMetadata(
     summary,
     String.raw`Source|Journal`,
     String.raw`Author\(s\)|Authors?|Publication date|Published|DOI`,
-  ).replace(/,\s*(?:vol(?:ume)?|issue)\b.*$/i, "").trim();
+  ))).replace(/,\s*(?:vol(?:ume)?|issue)\b.*$/i, "").trim();
 }
 
 function extractLink(entry: XmlNode): string {
@@ -386,10 +439,10 @@ function extractLink(entry: XmlNode): string {
       return href;
     }
   }
-  return firstText(entry.guid, entry.id);
+  return firstText(entry["prism:url"], entry.guid, entry.id);
 }
 
-function extractAuthors(entry: XmlNode, summary: string): string {
+function extractAuthors(entry: XmlNode, summaries: string[]): string {
   const values = [
     ...arrayValue(entry.author),
     ...arrayValue(entry["dc:creator"]),
@@ -402,11 +455,11 @@ function extractAuthors(entry: XmlNode, summary: string): string {
   if (values.length > 0) {
     return values.join("; ");
   }
-  return labeledMetadata(
+  return firstText(...summaries.map((summary) => labeledMetadata(
     summary,
     String.raw`作者|Author\(s\)|Authors?`,
     String.raw`DOI|Source|Journal|Publication date|Published`,
-  );
+  )));
 }
 
 function labeledMetadata(

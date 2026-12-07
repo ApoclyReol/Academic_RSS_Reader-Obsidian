@@ -1,6 +1,6 @@
 # 数据库设计
 
-本文描述 Academic RSS Reader v1.9.1 的有效 schema 6。schema 事实源为
+本文描述 Academic RSS Reader v1.9.2 的有效 schema 7。schema 事实源为
 `src/database/schema.ts`，业务 SQL 事实源为 `src/repositories/`。
 
 ## 存储位置与运行参数
@@ -227,7 +227,7 @@ erDiagram
 
 ### `schema_migrations`
 
-记录已应用 schema 版本和时间。当前最新版本为 6。`PRAGMA user_version` 同步写入，但迁移
+记录已应用 schema 版本和时间。当前最新版本为 7。`PRAGMA user_version` 同步写入，但迁移
 判断以 `schema_migrations` 为主。
 
 ## 索引
@@ -307,6 +307,11 @@ schema 6 的主要变化：
   再在同一写事务中清理标题、规范化查找文本和缓存译文，并写入一次性完成标记。
 - 保留文章 ID、GUID、状态与关联，保留翻译来源快照、hash 和完成时间；备份失败不写入，
   清理事务失败全部回滚。
+
+schema 7 的变化：
+
+- 新增 `feed_payloads`，保存更新时通过 RSS／Atom 解析的原始响应 XML 文本、该订阅 ID、内容 SHA-256 和首次采集时间。与文献写入同一事务；不保存 HTTP 头、304、无效响应或任何历史补录。
+- 同一订阅的同一正文只存一次；不按时间自动清理。删除订阅时级联删除该订阅的报文。备份和恢复包含此表；报文不会被展现、推荐或翻译。
 
 升级前通过 `VACUUM INTO` 在 `backups/` 创建对应版本的 `before-schema*` 快照。迁移失败时恢复该
 快照。已发布 migration 不得修改、删除或重排；下一次变更应提高 `SCHEMA_VERSION` 并追加

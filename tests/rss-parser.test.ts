@@ -51,6 +51,53 @@ describe("RSS parser", () => {
       </title></entry></feed>`, "Fallback");
     expect(result.items[0]?.title).toBe("A mixed title with H2O & math $x < y$");
   });
+  it("keeps nested Springer RSS and Atom XHTML abstracts in reading order", () => {
+    const rss = parseFeed(`<rss><channel><title>Journal</title><item>
+      <title>Methods paper</title><description><p>Start <em>with</em> the sample.</p>
+      <p>Then analyze the data.</p><img src="https://example.com/graph.png"/></description>
+      </item></channel></rss>`, "Journal");
+    const atom = parseFeed(`<feed><title>Journal</title><entry><title>Methods paper</title>
+      <summary type="xhtml"><div><p>Compare <em>two</em> samples.</p>
+      <p>Report confidence intervals.</p></div></summary></entry></feed>`, "Journal");
+    expect(rss.items[0]).toMatchObject({
+      summary: "Start with the sample. Then analyze the data.",
+      imageUrl: "https://example.com/graph.png",
+    });
+    expect(atom.items[0]?.summary).toBe("Compare two samples. Report confidence intervals.");
+  });
+
+  it("prefers the Wiley namespaced abstract over a journal placeholder", () => {
+    const result = parseFeed(`<rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:prism="prism">
+      <channel><title>Journal</title><item><title>A research article</title>
+      <description>Journal, EarlyView.</description>
+      <dc:description>&lt;p&gt;We studied decision making &amp; replication.&lt;/p&gt;</dc:description>
+      <prism:doi>10.1111/isj.70071</prism:doi></item></channel></rss>`, "Journal");
+    expect(result.items[0]).toMatchObject({
+      summary: "We studied decision making & replication.",
+      doi: "10.1111/isj.70071",
+    });
+  });
+
+  it("uses an explicit Emerald DOI, not the article path appended to the DOI", () => {
+    const result = parseFeed(`<rss xmlns:prism="prism"><channel><title>Journal</title><item>
+      <title>An article</title>
+      <link>https://www.emerald.com/intr/article/doi/10.1108/INTR-12-2025-2173/1413809/An-article</link>
+      <prism:doi>10.1108/INTR-12-2025-2173</prism:doi>
+      </item></channel></rss>`, "Journal");
+    expect(result.items[0]?.doi).toBe("10.1108/intr-12-2025-2173");
+  });
+
+  it("imports an exact ScienceDirect online date without assigning a day to a month-only issue", () => {
+    const result = parseFeed(`<rss><channel><title>Journal</title>
+      <item><title>Online first</title><description>Publication date: Available online 4 December 2026 Source: Journal Author(s): Alice</description></item>
+      <item><title>Issue article</title><description>Publication date: March 2027 Source: Journal Author(s): Alice</description></item>
+      </channel></rss>`, "Journal");
+    expect(result.items.map(({ pubDate, year }) => ({ pubDate, year }))).toEqual([
+      { pubDate: "2026-12-04T00:00:00.000Z", year: "2026" },
+      { pubDate: "", year: "2027" },
+    ]);
+  });
+
   it("parses RSS and uses the feed fallback when no article journal exists", () => {
     const result = parseFeed(
       `<?xml version="1.0"?>

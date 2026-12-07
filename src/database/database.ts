@@ -805,6 +805,13 @@ function inspectConnection(
     };
   }
   const schemaVersion = latestSchemaVersion(database);
+  if (schemaVersion >= 7 && !tables.has("feed_payloads")) {
+    return {
+      exists: true,
+      valid: false,
+      error: t("database.missing_tables", { tables: "feed_payloads" }),
+    };
+  }
   if (schemaVersion > SCHEMA_VERSION) {
     return {
       exists: true,

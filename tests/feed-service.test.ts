@@ -60,6 +60,27 @@ describe("feed service lifecycle", () => {
     expect(hooks.onFeedsUpdated).toHaveBeenCalledOnce();
   });
 
+  it("archives distinct XML text as received, without archiving 304 or invalid bodies", async () => {
+    const { repository, database } = await createRepository();
+    const one = `  <?xml version="1.0"?><rss><channel><title>摘要 &amp; 阅读</title></channel></rss>  `.trimStart();
+    const two = one.replace("阅读", "研究");
+    const reply = (status: number, text: string) => ({ status, text, headers: {}, json: {} }) as never;
+    vi.mocked(requestUrl)
+      .mockResolvedValueOnce(reply(200, one))
+      .mockResolvedValueOnce(reply(200, one))
+      .mockResolvedValueOnce(reply(304, ""))
+      .mockResolvedValueOnce(reply(200, "<html><body>Error</body></html>"))
+      .mockResolvedValueOnce(reply(200, two));
+    const service = new FeedService(repository, () => DEFAULT_SETTINGS, createHooks(), timerWindow);
+    for (let i = 0; i < 5; i += 1) {
+      await service.updateFeeds([1]);
+    }
+    expect(database.query("SELECT xml_text FROM feed_payloads WHERE feed_id=1 ORDER BY rowid"))
+      .toEqual([{ xml_text: one }, { xml_text: two }]);
+    await repository.deleteFeeds([1]);
+    expect(database.query("SELECT xml_text FROM feed_payloads")).toEqual([]);
+  });
+
   it("stores an RSS image without requesting the article page", async () => {
     const { repository } = await createRepository();
     vi.mocked(requestUrl).mockResolvedValue({
@@ -206,6 +227,22 @@ describe("feed service lifecycle", () => {
       authors: "Alice",
       journal: "Article journal",
     });
+  });
+
+  it("refetches the feed body on manual refresh so existing items can pick up parser fixes", async () => {
+    const { repository } = await createRepository();
+    await repository.updateFeedCheck(1, null, {
+      success: true, etag: "cached", lastModified: "Sat, 01 Aug 2026 00:00:00 GMT",
+    });
+    vi.mocked(requestUrl).mockResolvedValue({
+      status: 200, text: "<rss><channel><title>Feed</title></channel></rss>",
+      headers: {}, json: {},
+    } as never);
+    const service = new FeedService(repository, () => DEFAULT_SETTINGS, createHooks(), timerWindow);
+    await service.updateFeeds([1]);
+    const request = vi.mocked(requestUrl).mock.calls[0]?.[0] as { headers?: Record<string, string> };
+    expect(request.headers).not.toHaveProperty("If-None-Match");
+    expect(request.headers).not.toHaveProperty("If-Modified-Since");
   });
 
   it("does not write or refresh after cancellation", async () => {

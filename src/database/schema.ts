@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export interface SchemaMigration {
   version: number;
@@ -53,6 +53,19 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigration[] = [
     statements: [
       "ALTER TABLE translations ADD COLUMN source_normalized TEXT NOT NULL DEFAULT ''",
       "UPDATE translations SET source_normalized=source_text",
+    ],
+  },
+  {
+    version: 7,
+    statements: [
+      `CREATE TABLE feed_payloads (
+        feed_id INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        xml_text TEXT NOT NULL,
+        captured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (feed_id, content_hash),
+        FOREIGN KEY (feed_id) REFERENCES feeds(id) ON DELETE CASCADE
+      )`,
     ],
   },
 ];

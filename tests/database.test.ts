@@ -57,7 +57,7 @@ describe("database and repository", () => {
     const versions = database.query<{ version: number }>(
       "SELECT version FROM schema_migrations ORDER BY version",
     );
-    expect(versions.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(versions.map((row) => row.version)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     const feedColumns = database.query<{ name: string }>(
       "PRAGMA table_info(feeds)",
     );
@@ -174,6 +174,28 @@ describe("database and repository", () => {
     legacyAdapter.dispose();
   });
 
+  it("upgrades schema 6 without fabricating historical payloads or changing article status", async () => {
+    const legacyAdapter = new MemoryAdapter();
+    const path = "Legacy6/rss-reader.sqlite3";
+    await createLegacyDatabase(legacyAdapter, path, 6);
+    const legacy = new DatabaseSync(legacyAdapter.getFullPath(path));
+    legacy.exec("INSERT INTO items(stable_guid,title,title_norm,item_status) VALUES ('legacy6','Paper','paper','archived')");
+    legacy.close();
+    const migrated = new RssDatabase(legacyAdapter, path);
+    try {
+      await migrated.initialize({ createIfMissing: false });
+      expect(migrated.query("SELECT xml_text FROM feed_payloads")).toHaveLength(0);
+      expect(migrated.query("SELECT id,item_status FROM items")).toEqual([
+        { id: 1, item_status: "archived" },
+      ]);
+      const backups = await legacyAdapter.list("Legacy6/backups");
+      expect(backups.files.some((file) => file.includes("before-schema7-"))).toBe(true);
+    } finally {
+      migrated.close();
+      legacyAdapter.dispose();
+    }
+  });
+
   it("migrates schema 5 translation provenance and repairs every cached title language", async () => {
     const legacyAdapter = new MemoryAdapter();
     const databasePath = "Legacy5/rss-reader.sqlite3";
@@ -199,7 +221,7 @@ describe("database and repository", () => {
         expect(migratedRepository.getTranslation(1, "title", language)).toMatchObject({ sourceText: title, sourceHash: "raw-hash", translatedAt: 321 });
       }
       const backups = (await legacyAdapter.list("Legacy5/backups")).files;
-      expect(backups.some((path) => path.includes("before-schema6-"))).toBe(true);
+      expect(backups.some((path) => path.includes(`before-schema${SCHEMA_VERSION}-`))).toBe(true);
       expect(backups.some((path) => path.includes("before-title-cleanup-"))).toBe(true);
     } finally {
       migrated.close();
@@ -928,6 +950,25 @@ describe("database and repository", () => {
     );
   });
 
+  it("preserves a recovered summary across weaker feed updates and keeps reading status", async () => {
+    const feedId = await repository.addFeed({ name: "Journal", url: "https://example.com/summary-feed", enabled: true });
+    const item = {
+      stableGuid: "summary-refresh", title: "Methods article", titleNorm: "methodsarticle",
+      authors: "", journal: "Journal", year: "", doi: "", link: "", pubDate: "",
+      summary: "Journal, EarlyView.",
+    };
+    const { insertedIds } = await repository.upsertParsedItems(feedId, [item]);
+    const id = insertedIds[0]!;
+    const complete = "The paper describes the sampling protocol and the resulting estimates.";
+    await repository.upsertParsedItems(feedId, [{ ...item, summary: complete }]);
+    for (const summary of [item.summary, "", item.title, "The paper describes the sampling protocol…"]) {
+      await repository.upsertParsedItems(feedId, [{ ...item, summary }]);
+      expect(repository.listItems({ status: "unread" })[0]).toMatchObject({
+        id, summary: complete,
+      });
+    }
+  });
+
   it("exports and restores a database backup", async () => {
     await repository.addFeed({
       name: "Before restore",
@@ -1492,7 +1533,7 @@ class CorruptingCopyAdapter extends MemoryAdapter {
 async function createLegacyDatabase(
   adapter: MemoryAdapter,
   path: string,
-  version: 2 | 3 | 4 | 5,
+  version: 2 | 3 | 4 | 5 | 6,
 ): Promise<void> {
   const directory = path.split("/").slice(0, -1).join("/");
   await adapter.mkdir(directory);

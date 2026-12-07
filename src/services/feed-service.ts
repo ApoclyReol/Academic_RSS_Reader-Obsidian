@@ -172,6 +172,7 @@ export class FeedService {
         feeds,
         generation,
         options.onProgress,
+        options.automatic === true,
       );
       if (generation !== this.updateGeneration) {
         return results;
@@ -230,7 +231,8 @@ export class FeedService {
   private async updateConcurrently(
     feeds: Feed[],
     generation: number,
-    onProgress?: (progress: FeedUpdateProgress) => void,
+    onProgress: ((progress: FeedUpdateProgress) => void) | undefined,
+    conditional: boolean,
   ): Promise<UpdateResult[]> {
     const groups = new Map<string, Feed[]>();
     for (const feed of feeds) {
@@ -258,7 +260,7 @@ export class FeedService {
           if (generation !== this.updateGeneration) {
             break;
           }
-          const result = await this.updateOne(feed, generation);
+          const result = await this.updateOne(feed, generation, conditional);
           results.set(feed.id, result);
           completed += 1;
           onProgress?.({
@@ -379,9 +381,10 @@ export class FeedService {
   private async updateOne(
     feed: Feed,
     generation: number,
+    conditional: boolean,
   ): Promise<UpdateResult> {
     try {
-      const response = await this.fetchWithRetry(feed, generation);
+      const response = await this.fetchWithRetry(feed, generation, conditional);
       if (generation !== this.updateGeneration) {
         return this.emptyResult(feed.id, feed.name, null, true);
       }
@@ -410,6 +413,7 @@ export class FeedService {
       const stored = await this.repository.upsertParsedItems(
         feed.id,
         parsed.items,
+        response.text,
       );
       if (generation !== this.updateGeneration) {
         return this.emptyResult(feed.id, feed.name, null, true);
@@ -476,6 +480,7 @@ export class FeedService {
   private async fetchWithRetry(
     feed: Feed,
     generation: number,
+    conditional: boolean,
   ): Promise<FetchResult> {
     let feedUrl: URL;
     try {
@@ -499,15 +504,15 @@ export class FeedService {
         const headers: Record<string, string> = {
           Accept:
             "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
-          "User-Agent": "Academic-RSS-Reader/1.9.1",
+          "User-Agent": "Academic-RSS-Reader/1.9.2",
         };
         const hasMalformedMetadata =
           isMalformedImportedName(feed.name) ||
           isMalformedImportedName(feed.journalName);
-        if (feed.etag && !hasMalformedMetadata) {
+        if (conditional && feed.etag && !hasMalformedMetadata) {
           headers["If-None-Match"] = feed.etag;
         }
-        if (feed.lastModified && !hasMalformedMetadata) {
+        if (conditional && feed.lastModified && !hasMalformedMetadata) {
           headers["If-Modified-Since"] = feed.lastModified;
         }
         const response = await withTimeout(requestUrl({

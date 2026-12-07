@@ -40,6 +40,8 @@ import {
 import { toFeed, toItem, toTranslation } from "./row-mappers";
 import { repairTitleMarkup } from "./title-maintenance";
 import { cleanTitleText } from "../models/title-text";
+import { preferredFeedSummary } from "../models/feed-summary";
+import { sha256 } from "../infrastructure/desktop-runtime";
 import { translationInputText } from "../models/translation-source";
 
 type Row = RepositoryRow;
@@ -196,6 +198,7 @@ export class RssRepository {
   async upsertParsedItems(
     feedId: number,
     items: ParsedItem[],
+    rawXml?: string,
   ): Promise<{
     insertedIds: number[];
     duplicateHits: number;
@@ -205,6 +208,14 @@ export class RssRepository {
       const insertedIds: number[] = [];
       let duplicateHits = 0;
       let newFeedLinks = 0;
+      if (rawXml !== undefined) {
+        db.run(
+          `INSERT INTO feed_payloads(feed_id, content_hash, xml_text)
+           VALUES ($feedId, $hash, $xml)
+           ON CONFLICT(feed_id, content_hash) DO NOTHING`,
+          { $feedId: feedId, $hash: sha256(rawXml), $xml: rawXml },
+        );
+      }
       db.run(
         `
         UPDATE items SET image_url=NULL
@@ -221,6 +232,12 @@ export class RssRepository {
         if (existingId !== null) {
           itemId = existingId;
           duplicateHits += 1;
+          const incoming = item.summary.trim();
+          const summary = incoming ? preferredFeedSummary(
+            textValue(this.singleValue(db, "SELECT summary FROM items WHERE id=$id", { $id: itemId })),
+            incoming,
+            item.title,
+          ) : "";
           db.run(
             `
             UPDATE items SET
@@ -237,7 +254,7 @@ export class RssRepository {
               image_url=COALESCE(NULLIF($imageUrl,''),image_url)
             WHERE id=$id
             `,
-            this.parsedItemParams(item, itemId),
+            this.parsedItemParams({ ...item, summary }, itemId),
           );
         } else {
           db.run(
