@@ -759,7 +759,12 @@ export class RssReaderView extends ItemView {
 
   private openRecommendationModal(): void {
     new RecommendationModal(this.plugin, {
-      onChanged: () => this.refresh(),
+      onChanged: (sortByRelevance) => {
+        if (sortByRelevance) {
+          this.itemSort = "relevance";
+        }
+        return this.refresh();
+      },
       onLowRecommendationsHidden: (itemIds, changed) => {
         this.lastAction = {
           itemIds,

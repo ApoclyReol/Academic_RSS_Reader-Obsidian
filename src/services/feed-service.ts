@@ -22,7 +22,7 @@ import {
 
 export interface FeedUpdateHooks {
   onSettingsChanged(): Promise<void>;
-  onFeedsUpdated(): Promise<void>;
+  onFeedsUpdated?(): Promise<void>;
   onCancelled?(): void;
 }
 
@@ -206,7 +206,7 @@ export class FeedService {
       if (generation !== this.updateGeneration) {
         return results;
       }
-      await this.hooks.onFeedsUpdated();
+      await this.hooks.onFeedsUpdated?.();
       if (generation !== this.updateGeneration) {
         return results;
       }
@@ -504,7 +504,7 @@ export class FeedService {
         const headers: Record<string, string> = {
           Accept:
             "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
-          "User-Agent": "Academic-RSS-Reader/1.9.2",
+          "User-Agent": "Academic-RSS-Reader/1.10.0",
         };
         const hasMalformedMetadata =
           isMalformedImportedName(feed.name) ||

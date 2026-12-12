@@ -9,7 +9,7 @@ Academic RSS Reader is a desktop Obsidian plugin for the first pass of academic 
 The plugin focuses on the step between “new papers arrived” and “I know what deserves a closer read”. It is designed to reduce repetitive triage, not to replace a reference manager or a full-text database.
 
 > [!IMPORTANT]
-> Current recommended version: **1.9.2**. This version requires Obsidian **1.13.0 or later** and is desktop-only. Its bundled runtime must also provide Node.js **22.16 or later**, `node:sqlite` `DatabaseSync`, and the SQLite Backup API. Update Obsidian before installing or updating when possible.
+> Current recommended version: **1.10.0**. This version requires Obsidian **1.13.0 or later** and is desktop-only. Its bundled runtime must also provide Node.js **22.16 or later**, `node:sqlite` `DatabaseSync`, and the SQLite Backup API. Update Obsidian before installing or updating when possible.
 
 ## Why use Academic RSS Reader
 
@@ -78,7 +78,7 @@ Academic RSS Reader is a good fit if you:
 - Show high-relevance, pending, and low-relevance tiers using a compact status badge and two aligned lines for the strongest positive and negative keyword evidence.
 - Use the same TF-IDF feature scale for training and formal scoring; cancelled background training cannot write stale results.
 - Manage the learned keyword list by disabling or re-enabling individual terms.
-- Refresh recommendations automatically after feed updates, while reusing an unchanged model and scoring only new or changed papers to screen when possible.
+- After fetching papers, open **Personalized recommendations** and choose **Rebuild recommendations** to train from all reading decisions and sort papers to screen by relevance.
 - Optionally review only pending papers with a user-configured OpenAI-compatible LLM. The LLM does not run automatically during normal feed updates.
 
 The local model needs at least two positive and two negative training papers. Until there is enough feedback, papers can remain unscored rather than receiving an arbitrary personalized judgment.
@@ -166,6 +166,7 @@ The plugin does not create or open a database during startup. Database creation 
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Security and privacy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
+- [v1.10.0 release notes](docs/V1_10_0_RELEASE.md)
 - [v1.9.2 release notes](docs/V1_9_2_RELEASE.md)
 - [v1.9.0 release notes](docs/V1_9_0_RELEASE.md)
 - [v1.8.0 release notes](docs/V1_8_0_RELEASE.md)

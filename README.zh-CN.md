@@ -9,7 +9,7 @@ Academic RSS Reader 是一款面向学术文献初筛的 Obsidian 桌面插件�
 它关注的是“新文献到达”与“知道哪些值得进一步阅读”之间的初筛环节：减少重复整理，让你更快回到真正值得投入时间的文献上，而不是替代文献管理器或全文数据库。
 
 > [!IMPORTANT]
-> 当前推荐版本：**1.9.2**。本版本要求 Obsidian **1.13.0 或更高版本**，仅支持桌面端；实际运行还需要 Obsidian 内置的 Node.js **22.16 或更高版本**提供 `node:sqlite` 的 `DatabaseSync` 和 SQLite Backup API。安装或更新前，建议先升级到最新可用的 Obsidian 桌面版。
+> 当前推荐版本：**1.10.0**。本版本要求 Obsidian **1.13.0 或更高版本**，仅支持桌面端；实际运行还需要 Obsidian 内置的 Node.js **22.16 或更高版本**提供 `node:sqlite` 的 `DatabaseSync` 和 SQLite Backup API。安装或更新前，建议先升级到最新可用的 Obsidian 桌面版。
 
 ## 为什么使用 Academic RSS Reader
 
@@ -78,7 +78,7 @@ Academic RSS Reader 是一款面向学术文献初筛的 Obsidian 桌面插件�
 - 显示高相关、待判断和低相关层级，用紧凑的状态框和两行关键词展示最有影响的正向、负向证据。
 - 训练和正式评分使用同一套 TF-IDF 特征尺度；取消后台训练不会写入过期结果。
 - 在关键词词表中逐词停用或重新启用，逐步减少不符合你习惯的词。
-- 每批订阅更新后自动刷新推荐；训练数据没有变化时复用已有模型，并尽量只计算新增或内容变化的待筛文献。
+- 订阅更新后，在「个性化推荐」中点击「重新推荐」，用全部已标记文献重新训练，并按相关度排列待筛文献。
 - 可选地使用你配置的 OpenAI 兼容 LLM 复核待判断文献；正常更新订阅时不会自动调用 LLM。
 
 本地推荐模型至少需要 2 篇正样本和 2 篇负样本。在反馈不足时，文献可以保持未评分，不会被强行赋予一个看似精确的个性化判断。
@@ -166,6 +166,7 @@ Academic RSS Reader 不要求注册账户，不运行遥测，也没有开发者
 - [故障排查](docs/TROUBLESHOOTING.zh-CN.md)
 - [安全与隐私](SECURITY.md)
 - [版本记录](CHANGELOG.md)
+- [v1.10.0 发布说明](docs/V1_10_0_RELEASE.zh-CN.md)
 - [v1.9.2 发布说明](docs/V1_9_2_RELEASE.zh-CN.md)
 - [v1.9.0 发布说明](docs/V1_9_0_RELEASE.zh-CN.md)
 - [v1.8.0 发布说明](docs/V1_8_0_RELEASE.zh-CN.md)

@@ -11,7 +11,14 @@ import { RssDatabase } from "../src/database/database";
 import { DEFAULT_SETTINGS } from "../src/models/settings";
 import { RssRepository } from "../src/repositories/rss-repository";
 import { DatabaseOperationCoordinator } from "../src/infrastructure/database-operation-coordinator";
-import { RecommendationService } from "../src/services/recommendation-service";
+import {
+  buildFeatures,
+  buildRecommendationDocument,
+  extractRecommendationTerms,
+  FEATURE_VERSION,
+  RecommendationService,
+  trainLogisticCore,
+} from "../src/services/recommendation-service";
 import type {
   TranslationProvider,
   TranslationResult,
@@ -159,6 +166,48 @@ describe("database lifecycle coordination", () => {
     expect(database.get<{ count: number }>(
       "SELECT COUNT(*) AS count FROM recommendation_models",
     )?.count).toBe(0);
+  });
+
+  it("fits a fresh production model on every reading decision when rebuilt", async () => {
+    const coordinator = new DatabaseOperationCoordinator();
+    const { database, repository, itemIds, adapter } = await createRepository(coordinator, 12);
+    databases.push({ database, adapter });
+    await repository.setItemStatus(itemIds.slice(0, 3), "interested");
+    await repository.setItemStatus(itemIds.slice(3, 5), "archived");
+    await repository.setItemStatus(itemIds.slice(5, 8), "hidden");
+    await repository.setItemStatus(itemIds.slice(8, 10), "expired");
+    await database.write(db => {
+      db.run("UPDATE items SET summary='Cognitive offloading' WHERE id <= 5 OR id=11");
+      db.run("UPDATE items SET summary='Clinical outcomes' WHERE id BETWEEN 6 AND 10 OR id=12");
+    });
+
+    const service = new RecommendationService(repository, coordinator);
+    expect(service.isModelStale()).toBe(true);
+    const run = await service.rebuild();
+    const summary = repository.getRecommendationSummary();
+    expect(summary.featureVersion).toBe(FEATURE_VERSION);
+    expect(summary.validationAccuracy).toBeNull();
+    expect(summary.suggestedLowThreshold).toBe(30);
+    expect(summary.suggestedHighThreshold).toBe(70);
+    expect(run.positiveCount).toBe(5);
+    expect(run.negativeCount).toBe(5);
+    expect(run.unscoredCount).toBe(0);
+    const unread = repository.listItems({ status: "unread", sort: "relevance" });
+    expect(unread.map(item => item.id)).toEqual([itemIds[10], itemIds[11]]);
+    expect(unread[0]?.keywordScore ?? 0).toBeGreaterThan(unread[1]?.keywordScore ?? 0);
+
+    const documents = repository.listTrainingItems().map(buildRecommendationDocument);
+    const labels = documents.map((_, index) => Number(index < 5));
+    const { vectors, vocabulary } = await buildFeatures(documents, labels, new Map(), async () => {}, extractRecommendationTerms);
+    const expected = trainLogisticCore(vectors, labels, labels.map((_, i) => i));
+    const keywords = repository.listKeywords(5000);
+    for (const keyword of keywords) {
+      expect(keyword.autoWeight).toBe(expected.weights[vocabulary.indexOf(keyword.keyword)]);
+    }
+    expect(service.isModelStale()).toBe(false);
+    const rebuilt = await service.rebuild();
+    expect(rebuilt.modelVersion).not.toBe(run.modelVersion);
+    expect(rebuilt).toMatchObject({ positiveCount: 5, negativeCount: 5, unscoredCount: 0 });
   });
 
   it("waits for an in-flight translation and prevents post-stop writes", async () => {

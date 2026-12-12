@@ -1,3 +1,5 @@
+import { feedSummaryQuality } from "../models/feed-summary";
+import { cleanTitleText } from "../models/title-text";
 import type {
   KeywordRecord,
   RecommendationTier,
@@ -45,7 +47,9 @@ export interface RecommendationScore {
 
 export type HashText = (value: string) => string;
 
-export const FEATURE_VERSION = 4;
+export const FEATURE_VERSION = 5;
+export const DEFAULT_LOW_THRESHOLD = 30;
+export const DEFAULT_HIGH_THRESHOLD = 70;
 
 export function recommendationTrainingHash(
   documents: string[],
@@ -69,31 +73,34 @@ export function recommendationTrainingHash(
   }));
 }
 
+interface WordSegmenter {
+  segment(value: string): Iterable<{ segment: string; isWordLike?: boolean }>;
+}
+
+let wordSegmenter: WordSegmenter | undefined;
+
 export function tokenize(text: string): string[] {
-  const Segmenter = (
-    Intl as typeof Intl & {
-      Segmenter?: new (
-        locale?: string,
-        options?: { granularity: "word" },
-      ) => {
-        segment(value: string): Iterable<{
-          segment: string;
-          isWordLike?: boolean;
-        }>;
-      };
-    }
-  ).Segmenter;
+  const Segmenter = (Intl as typeof Intl & {
+    Segmenter?: new (
+      locale?: string,
+      options?: { granularity: "word" },
+    ) => WordSegmenter;
+  }).Segmenter;
   if (typeof Segmenter === "function") {
-    const segmenter = new Segmenter(undefined, {
-      granularity: "word",
-    });
-    const segmented = [...segmenter.segment(text.toLocaleLowerCase())]
-      .filter((part) => part.isWordLike)
-      .map((part) => part.segment);
-    if (segmented.length > 0) {
-      return segmented
-        .map(normalizeSegmentedToken)
-        .filter((token): token is string => token !== null);
+    const segmenter = wordSegmenter ??= new Segmenter(undefined, { granularity: "word" });
+    let hasWords = false;
+    const tokens: string[] = [];
+    for (const part of segmenter.segment(text.toLocaleLowerCase())) {
+      if (part.isWordLike) {
+        hasWords = true;
+        const token = normalizeSegmentedToken(part.segment);
+        if (token !== null) {
+          tokens.push(token);
+        }
+      }
+    }
+    if (hasWords) {
+      return tokens;
     }
   }
   return fallbackTokens(text);
@@ -139,8 +146,8 @@ function fallbackTokens(text: string): string[] {
 
 export function scoreToTier(
   score: number,
-  lowThreshold = 30,
-  highThreshold = 70,
+  lowThreshold = DEFAULT_LOW_THRESHOLD,
+  highThreshold = DEFAULT_HIGH_THRESHOLD,
 ): RecommendationTier {
   if (score >= highThreshold) {
     return "high";
@@ -166,26 +173,57 @@ export function resolveThresholds(
     : { lowThreshold: suggestedLow, highThreshold: suggestedHigh };
 }
 
+// Retain the previous representation for offline comparisons.
 export function buildDocument(item: RssItem): string {
-  const freshness = freshnessBucket(item.pubDate);
-  const authors = tokenize(item.authors)
-    .map((author) => `author:${author}`)
-    .join(" ");
-  const journals = tokenize(item.journal)
-    .map((journal) => `journal:${journal}`)
-    .join(" ");
-  const feeds = tokenize(item.feedNames)
-    .map((feed) => `feed:${feed}`)
-    .join(" ");
-  return [
-    item.title,
-    item.title,
-    item.summary,
-    journals,
-    feeds,
-    authors,
-    `freshness:${freshness}`,
-  ].join(" ").trim();
+  return [item.title, item.title, item.summary, recommendationMetadata(item)].join(" ").trim();
+}
+
+export function buildRecommendationDocument(item: RssItem): string {
+  const title = cleanTitleText(item.title).normalize("NFKC");
+  let summary = cleanTitleText(item.summary).normalize("NFKC");
+  if (feedSummaryQuality(summary, title) === 0) {
+    summary = "";
+  } else if (/^publication date:/iu.test(summary)) {
+    summary = summary.replace(/^.*?(?=\b(?:abstract|background|purpose)\s*:)/isu, "");
+  }
+  return [title, summary, recommendationMetadata(item)].join("\n");
+}
+
+function recommendationMetadata(item: RssItem): string {
+  const authors = tokenize(item.authors).map((word) => `author:${word}`);
+  const journals = tokenize(item.journal).map((word) => `journal:${word}`);
+  const feeds = tokenize(item.feedNames).map((word) => `feed:${word}`);
+  return [...journals, ...feeds, ...authors, `freshness:${freshnessBucket(item.pubDate)}`].join(" ");
+}
+
+export function extractRecommendationTerms(document: string): string[] {
+  const [title = "", summary = "", metadata = ""] = document.split("\n");
+  const titleTerms = extractFieldTerms(title);
+  return [...titleTerms, ...titleTerms, ...extractFieldTerms(summary), ...metadata.split(" ").filter(Boolean)];
+}
+
+function extractFieldTerms(text: string): string[] {
+  const normalized = text.toLowerCase().replace(/[‐‑]/gu, "-");
+  const terms: string[] = [];
+  let previousWord = "";
+  let previousEnd = 0;
+  for (const match of normalized.matchAll(/[\u3400-\u9fff]+|\p{Script=Latin}[\p{Script=Latin}0-9]*(?:-[\p{Script=Latin}0-9]+)*/gu)) {
+    const word = match[0];
+    if (/^[\u3400-\u9fff]/u.test(word)) {
+      terms.push(...tokenize(word));
+      previousWord = "";
+    } else if (word.length >= 2 && !STOPWORDS.has(word)) {
+      terms.push(word);
+      if (previousWord && /^\s+$/u.test(normalized.slice(previousEnd, match.index))) {
+        terms.push(`${previousWord} ${word}`);
+      }
+      previousWord = word;
+    } else {
+      previousWord = "";
+    }
+    previousEnd = match.index + word.length;
+  }
+  return terms;
 }
 
 function freshnessBucket(pubDate: string): string {
@@ -219,23 +257,30 @@ export function vectorizeDocument(
   document: string,
   vocabulary: string[],
   idf: number[],
+  extractTerms = extractDocumentTerms,
 ): SparseVector {
-  const indexByToken = new Map(
-    vocabulary.map((token, index) => [token, index]),
+  return vectorizeTerms(
+    extractTerms(document),
+    new Map(vocabulary.map((token, index) => [token, index])),
+    idf,
   );
-  const counts = new Map<string, number>();
-  for (const token of extractDocumentTerms(document)) {
-    if (indexByToken.has(token)) {
-      counts.set(token, (counts.get(token) ?? 0) + 1);
+}
+
+function vectorizeTerms(
+  terms: readonly string[],
+  indexByToken: ReadonlyMap<string, number>,
+  idf: readonly number[],
+): SparseVector {
+  const counts = new Map<number, number>();
+  for (const token of terms) {
+    const index = indexByToken.get(token);
+    if (index !== undefined) {
+      counts.set(index, (counts.get(index) ?? 0) + 1);
     }
   }
   const vector: SparseVector = [];
   let squaredNorm = 0;
-  for (const [token, count] of counts) {
-    const index = indexByToken.get(token);
-    if (index === undefined) {
-      continue;
-    }
+  for (const [index, count] of counts) {
     const value = (1 + Math.log(count)) * (idf[index] ?? 1);
     vector.push({ index, value });
     squaredNorm += value * value;
@@ -254,7 +299,7 @@ export function vectorizeItem(
   vocabulary: string[],
   idf: number[],
 ): SparseVector {
-  return vectorizeDocument(buildDocument(item), vocabulary, idf);
+  return vectorizeDocument(buildRecommendationDocument(item), vocabulary, idf, extractRecommendationTerms);
 }
 
 function isLatinToken(value: string): boolean {
@@ -266,101 +311,60 @@ export async function buildFeatures(
   labels: number[],
   overrides: Map<string, KeywordRecord>,
   yieldToMainThread: () => Promise<void>,
+  extractTerms = extractDocumentTerms,
 ): Promise<FeatureData> {
   const documentTokens: string[][] = [];
-  for (const [index, document] of documents.entries()) {
-    documentTokens.push(extractDocumentTerms(document));
-    if ((index + 1) % 25 === 0) {
-      await yieldToMainThread();
-    }
-  }
   const frequencies = new Map<string, number>();
   const positiveFrequencies = new Map<string, number>();
   const negativeFrequencies = new Map<string, number>();
   const positiveTotal = labels.filter((label) => label === 1).length;
   const negativeTotal = labels.length - positiveTotal;
-  for (const [index, tokens] of documentTokens.entries()) {
+  for (const [index, document] of documents.entries()) {
+    const tokens = extractTerms(document);
+    documentTokens.push(tokens);
+    const target = labels[index] === 1 ? positiveFrequencies : negativeFrequencies;
     for (const token of new Set(tokens)) {
       frequencies.set(token, (frequencies.get(token) ?? 0) + 1);
-      const target =
-        labels[index] === 1
-          ? positiveFrequencies
-          : negativeFrequencies;
       target.set(token, (target.get(token) ?? 0) + 1);
     }
-    if ((index + 1) % 50 === 0) {
+    if ((index + 1) % 10 === 0) {
       await yieldToMainThread();
     }
   }
   const vocabulary = [...frequencies.entries()]
-    .filter(
-      ([token, count]) =>
-        count >= 2 &&
-        count / documents.length <= 0.9 &&
-        !isAutomaticStopword(
-          token,
-          count,
-          documents.length,
-          positiveFrequencies,
-          negativeFrequencies,
-          positiveTotal,
-          negativeTotal,
-        ) &&
-        !overrides.get(token)?.isDisabled,
-    )
-    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .flatMap(([term, count]) => {
+      if (count < 2 || overrides.get(term)?.isDisabled) {
+        return [];
+      }
+      const positiveRate = (positiveFrequencies.get(term) ?? 0) / Math.max(1, positiveTotal);
+      const negativeRate = (negativeFrequencies.get(term) ?? 0) / Math.max(1, negativeTotal);
+      const difference = Math.abs(positiveRate - negativeRate);
+      if (!term.includes(":") && count >= 10 && count / documents.length >= 0.5 && difference < 0.05) {
+        return [];
+      }
+      // Discount differences based on only a handful of documents.
+      return [{ term, count, separation: difference * count / (count + 10) }];
+    })
+    .sort((left, right) => right.separation - left.separation ||
+      right.count - left.count || left.term.localeCompare(right.term))
     .slice(0, 5000)
-    .map(([token]) => token);
+    .map(({ term }) => term);
   const idf = vocabulary.map(
     (token) =>
       Math.log((documents.length + 1) / ((frequencies.get(token) ?? 0) + 1)) +
       1,
   );
-  const positivePresence = new Array<number>(vocabulary.length).fill(0);
-  const negativePresence = new Array<number>(vocabulary.length).fill(0);
+  const positivePresence = vocabulary.map(token => positiveFrequencies.get(token) ?? 0);
+  const negativePresence = vocabulary.map(token => negativeFrequencies.get(token) ?? 0);
+  const indexByToken = new Map(vocabulary.map((token, index) => [token, index]));
   const vectors: SparseVector[] = [];
-  for (const [rowIndex, document] of documents.entries()) {
-    const vector = vectorizeDocument(document, vocabulary, idf);
-    for (const entry of vector) {
-      const index = entry.index;
-      if (labels[rowIndex] === 1) {
-        positivePresence[index] = (positivePresence[index] ?? 0) + 1;
-      } else {
-        negativePresence[index] = (negativePresence[index] ?? 0) + 1;
-      }
-    }
-    vectors.push(vector);
-    if ((rowIndex + 1) % 10 === 0) {
+  for (const [index, tokens] of documentTokens.entries()) {
+    vectors.push(vectorizeTerms(tokens, indexByToken, idf));
+    if ((index + 1) % 10 === 0) {
       await yieldToMainThread();
     }
   }
   return { vocabulary, idf, vectors, positivePresence, negativePresence };
-}
-
-function isAutomaticStopword(
-  token: string,
-  documentCount: number,
-  totalDocuments: number,
-  positiveFrequencies: ReadonlyMap<string, number>,
-  negativeFrequencies: ReadonlyMap<string, number>,
-  positiveTotal: number,
-  negativeTotal: number,
-): boolean {
-  if (
-    token.includes(":") ||
-    documentCount < 10 ||
-    documentCount / totalDocuments < 0.5
-  ) {
-    return false;
-  }
-  if (positiveTotal === 0 || negativeTotal === 0) {
-    return false;
-  }
-  const positiveRate =
-    (positiveFrequencies.get(token) ?? 0) / positiveTotal;
-  const negativeRate =
-    (negativeFrequencies.get(token) ?? 0) / negativeTotal;
-  return Math.abs(positiveRate - negativeRate) < 0.05;
 }
 
 export function trainLogisticCore(
@@ -445,8 +449,8 @@ export function scoreItem(
   highThreshold: number,
   hashText: HashText,
 ): RecommendationScore | null {
-  const document = buildDocument(item);
-  const vector = vectorizeItem(item, vocabulary, idf);
+  const document = buildRecommendationDocument(item);
+  const vector = vectorizeTerms(extractRecommendationTerms(document), indexByKeyword, idf);
   if (vector.length === 0) {
     return null;
   }
@@ -454,11 +458,10 @@ export function scoreItem(
   let logit = intercept;
   for (const entry of vector) {
     const keyword = vocabulary[entry.index];
-    const index = keyword === undefined ? undefined : indexByKeyword.get(keyword);
-    if (index === undefined || keyword === undefined) {
+    if (keyword === undefined) {
       continue;
     }
-    const contribution = entry.value * (weights[index] ?? 0);
+    const contribution = entry.value * (weights[entry.index] ?? 0);
     logit += contribution;
     contributions.push({ keyword, weight: contribution });
   }

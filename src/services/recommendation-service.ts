@@ -4,14 +4,15 @@ import { RssRepository } from "../repositories/rss-repository";
 import type { DatabaseOperationCoordinator } from "../infrastructure/database-operation-coordinator";
 import { randomUuid, sha256 } from "../infrastructure/desktop-runtime";
 import {
+  DEFAULT_HIGH_THRESHOLD,
+  DEFAULT_LOW_THRESHOLD,
   FEATURE_VERSION,
   buildFeatures,
-  buildDocument,
-  calibrateThresholds,
+  buildRecommendationDocument,
+  extractRecommendationTerms,
   recommendationTrainingHash,
   resolveThresholds,
   scoreItem,
-  stratifiedSplit,
   trainLogisticWithWorker,
   type TrainedModel,
 } from "./recommendation-core";
@@ -91,7 +92,7 @@ export class RecommendationService {
 
   isModelStale(): boolean {
     const model = this.repository.getRecommendationSummary();
-    if (!model.trainingHash) {
+    if (!model.trainingHash || model.featureVersion !== FEATURE_VERSION) {
       return true;
     }
     const training = this.repository.listTrainingItems();
@@ -99,7 +100,7 @@ export class RecommendationService {
       .listKeywords(5000)
       .filter((keyword) => keyword.isDisabled);
     return model.trainingHash !== recommendationTrainingHash(
-      training.map(buildDocument),
+      training.map(buildRecommendationDocument),
       training.map((item) =>
         POSITIVE.has(item.itemStatus) ? 1 : 0,
       ),
@@ -158,7 +159,7 @@ export class RecommendationService {
         .filter((keyword) => keyword.isDisabled)
         .map((keyword) => [keyword.keyword, keyword]),
     );
-    const documents = training.map(buildDocument);
+    const documents = training.map(buildRecommendationDocument);
     const labels = training.map((item) =>
       POSITIVE.has(item.itemStatus) ? 1 : 0,
     );
@@ -170,79 +171,23 @@ export class RecommendationService {
       thresholdSettings,
       sha256,
     );
-    const previousModel = this.repository.getRecommendationSummary();
-    if (
-      previousModel.modelVersion &&
-      previousModel.trainingHash === trainingHash &&
-      previousModel.featureVersion === FEATURE_VERSION
-    ) {
+    let sliceStartedAt = performance.now();
+    const yieldIfNeeded = async () => {
       this.ensureGeneration(generation);
-      const keywords = this.repository.listKeywords(5000);
-      const existing = this.repository.listRecommendationScoreHashes();
-      const settings = thresholdSettings;
-      const { lowThreshold, highThreshold } = resolveThresholds(
-        settings,
-        previousModel.suggestedLowThreshold,
-        previousModel.suggestedHighThreshold,
-      );
-      const changedScores: NonNullable<
-        ReturnType<typeof scoreItem>
-      >[] = [];
-      const vocabulary = keywords.map((entry) => entry.keyword);
-      const indexByKeyword = new Map(
-        vocabulary.map((keyword, index) => [keyword, index]),
-      );
-      const idf = keywords.map((entry) => entry.idf);
-      const weights = keywords.map((entry) => entry.effectiveWeight);
-      for (const item of unread) {
+      if (performance.now() - sliceStartedAt >= 8) {
+        await this.yieldToMainThread();
         this.ensureGeneration(generation);
-        const contentHash = sha256(buildDocument(item));
-        if (existing.get(item.id) === contentHash) {
-          continue;
-        }
-        const score = scoreItem(
-          item,
-          indexByKeyword,
-          vocabulary,
-          idf,
-          weights,
-          previousModel.intercept,
-          lowThreshold,
-          highThreshold,
-          sha256,
-        );
-        if (score) {
-          changedScores.push(score);
-        }
+        sliceStartedAt = performance.now();
       }
-      this.ensureGeneration(generation);
-      await this.repository.updateRecommendationScores(
-        previousModel.modelVersion,
-        unread.map((item) => item.id),
-        changedScores,
-      );
-      const summary = this.repository.getRecommendationSummary();
-      return {
-        modelVersion: previousModel.modelVersion,
-        positiveCount,
-        negativeCount,
-        unreadCount: unread.length,
-        highCount: summary.high,
-        pendingCount: summary.pending,
-        lowCount: summary.low,
-        unscoredCount: summary.unscored,
-      };
-    }
+    };
+
     onProgress?.(t("ui.extracting_keyword_features"));
     const features = await buildFeatures(
       documents,
       labels,
       overrides,
-      async () => {
-        this.ensureGeneration(generation);
-        await this.yieldToMainThread();
-        this.ensureGeneration(generation);
-      },
+      yieldIfNeeded,
+      extractRecommendationTerms,
     );
     this.ensureGeneration(generation);
     if (features.vocabulary.length === 0) {
@@ -261,7 +206,7 @@ export class RecommendationService {
     }
 
     onProgress?.(t("ui.training_keyword_model"));
-    const split = stratifiedSplit(labels);
+    const trainingIndexes = labels.map((_, index) => index);
     let trained: TrainedModel;
     try {
       trained = await trainLogisticWithWorker(
@@ -269,7 +214,7 @@ export class RecommendationService {
         labels,
         positiveCount,
         negativeCount,
-        split.training,
+        trainingIndexes,
         (worker, reject) => {
           this.activeWorker = worker;
           this.rejectTraining = reject;
@@ -280,23 +225,11 @@ export class RecommendationService {
       this.rejectTraining = null;
     }
     this.ensureGeneration(generation);
-    const calibration = calibrateThresholds(
-      features.vectors,
-      labels,
-      trained,
-      split.validation,
-    );
-    const settings = thresholdSettings;
     const { lowThreshold, highThreshold } = resolveThresholds(
-      settings,
-      calibration.lowThreshold,
-      calibration.highThreshold,
+      thresholdSettings,
+      DEFAULT_LOW_THRESHOLD,
+      DEFAULT_HIGH_THRESHOLD,
     );
-    for (const [index, keyword] of features.vocabulary.entries()) {
-      if (overrides.get(keyword)?.isDisabled) {
-        trained.weights[index] = 0;
-      }
-    }
 
     onProgress?.(t("ui.scoring_unread_papers"));
     const indexByKeyword = new Map(
@@ -319,9 +252,8 @@ export class RecommendationService {
       if (score) {
         scores.push(score);
       }
-      if ((index + 1) % 25 === 0) {
-        await this.yieldToMainThread();
-        this.ensureGeneration(generation);
+      if ((index + 1) % 10 === 0) {
+        await yieldIfNeeded();
       }
     }
 
@@ -335,9 +267,8 @@ export class RecommendationService {
       unreadCount: unread.length,
       intercept: trained.intercept,
       trainingHash,
-      validationAccuracy: calibration.accuracy,
-      suggestedLowThreshold: calibration.lowThreshold,
-      suggestedHighThreshold: calibration.highThreshold,
+      suggestedLowThreshold: DEFAULT_LOW_THRESHOLD,
+      suggestedHighThreshold: DEFAULT_HIGH_THRESHOLD,
       featureVersion: FEATURE_VERSION,
       errorMessage: null,
       keywords: features.vocabulary.map((keyword, index) => ({

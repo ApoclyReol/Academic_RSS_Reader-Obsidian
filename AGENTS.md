@@ -43,6 +43,7 @@ git diff --check
 ```
 
 - 数据库、生命周期、路径、翻译、推荐和本地化行为应增加对应测试。
+- 修改推荐特征或评分时，每篇训练文献只提词一次，每批复用词项索引。按[推荐性能回归检查](docs/DEVELOPMENT.md#推荐性能回归检查)核对耗时与评分。
 - 构建产物目录统一为 `build/`，不得再使用或创建 `dist/`、`out/` 等并行产物目录。
 - `npm run package` 必须先清空 `build/`，再将 `main.js`、`manifest.json`、`styles.css` 直接复制到其中；不得生成 ZIP、校验文件、插件子目录或其他产物。
 - 发布前检查 `build/` 顶层只包含 `main.js`、`manifest.json`、`styles.css`。

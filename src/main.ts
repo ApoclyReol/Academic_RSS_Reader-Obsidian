@@ -673,16 +673,7 @@ export default class RssReaderPlugin extends Plugin {
         repository,
         () => this.settings,
         {
-          onFeedsUpdated: async () => {
-            try {
-              await recommendationService.rebuild();
-            } catch {
-              // The feed update remains successful when training data is
-              // insufficient; the recommendation model stores that state.
-            }
-          },
           onSettingsChanged: async () => this.refreshViews(),
-          onCancelled: () => recommendationService.cancelTraining(),
         },
         timerWindow,
         this.operationCoordinator,

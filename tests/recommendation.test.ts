@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   calibrateThresholds,
-  buildDocument,
+  buildFeatures,
+  buildRecommendationDocument,
+  extractRecommendationTerms,
   extractDocumentTerms,
   scoreToTier,
   sparseVectorWidth,
@@ -155,6 +157,24 @@ describe("recommendation contracts", () => {
     expect(() => parseTier("high relevance")).toThrow();
   });
 
+  it("ranks recurring terms by their ability to distinguish feedback", async () => {
+    const labels = Array.from({ length: 24 }, (_, i) => Number(i < 6));
+    const documents = labels.map((label, i) =>
+      `common widely ${i < 6 || i >= 8 ? "broad" : ""} ${i < 3 ? "offloading" : ""} ${label ? "cognitive" : "clinical"} ${i === 0 ? "rare" : ""}`);
+    const extractTerms = vi.fn((text: string) => text.split(" ").filter(Boolean));
+    const features = await buildFeatures(documents, labels, new Map(), async () => {}, extractTerms);
+    expect(extractTerms).toHaveBeenCalledTimes(documents.length);
+    expect(features.vectors).toEqual(
+      documents.map(doc => vectorizeDocument(doc, features.vocabulary, features.idf, extractTerms)),
+    );
+    expect(features.vocabulary).not.toContain("common");
+    expect(features.vocabulary).not.toContain("rare");
+    expect(features.vocabulary.indexOf("offloading")).toBeLessThan(features.vocabulary.indexOf("broad"));
+    const index = features.vocabulary.indexOf("offloading");
+    expect(features.positivePresence[index]).toBe(3);
+    expect(features.negativePresence[index]).toBe(0);
+  });
+
   it("uses identical vectors for training documents and formal item scoring", () => {
     const item = {
       id: 1,
@@ -182,10 +202,28 @@ describe("recommendation contracts", () => {
       titleTranslationStatus: null,
       abstractTranslationStatus: null,
     } satisfies RssItem;
+    const terms = extractRecommendationTerms(buildRecommendationDocument({
+      ...item,
+      title: "Cognitive offloading and short-form video",
+      summary: "Publication date: December. Source: Example journal. Abstract: Trust. Calibration insight",
+    }));
+    expect(terms).toEqual(expect.arrayContaining([
+      "cognitive offloading", "short-form video", "calibration insight", "journal:journal",
+    ]));
+    for (const term of ["publication", "source", "offloading short-form", "video trust", "trust calibration", "journal"]) {
+      expect(terms).not.toContain(term);
+    }
+    expect(extractRecommendationTerms(buildRecommendationDocument({
+      ...item, title: "Trust", summary: "Calibration",
+    }))).not.toContain("trust calibration");
+    expect(extractRecommendationTerms(buildRecommendationDocument({
+      ...item, title: "Trust", summary: "Publication date: December. Source: Noise.",
+    }))).not.toContain("noise");
+
     const vocabulary = ["digital", "library", "journal:journal", "feed:feed"];
     const idf = [1, 1, 1, 1];
     expect(vectorizeItem(item, vocabulary, idf)).toEqual(
-      vectorizeDocument(buildDocument(item), vocabulary, idf),
+      vectorizeDocument(buildRecommendationDocument(item), vocabulary, idf, extractRecommendationTerms),
     );
   });
 });

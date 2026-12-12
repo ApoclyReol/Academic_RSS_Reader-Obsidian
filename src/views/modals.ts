@@ -17,7 +17,7 @@ import type RssReaderPlugin from "../main";
 import { errorMessage, runUiAction } from "./ui-action";
 
 export interface RecommendationModalCallbacks {
-  onChanged: () => void | Promise<void>;
+  onChanged: (sortByRelevance?: boolean) => void | Promise<void>;
   onLowRecommendationsHidden: (
     itemIds: number[],
     changed: number,
@@ -353,11 +353,13 @@ export class RecommendationModal extends RssReaderModal {
           t("ui.preparing_to_update_keyword_recommendations"),
           0,
         );
+        let rebuilt = false;
         try {
           await this.yieldToModal();
           const result = await this.plugin.recommendationService.rebuild(
             (message) => notice.setMessage(message),
           );
+          rebuilt = true;
           notice.setMessage(t("recommendation.updated", {
             high: result.highCount,
             pending: result.pendingCount,
@@ -367,7 +369,7 @@ export class RecommendationModal extends RssReaderModal {
           notice.setMessage(errorMessage(error));
         } finally {
           this.modalWindow()?.setTimeout(() => notice.hide(), 5000);
-          await this.callbacks.onChanged();
+          await this.callbacks.onChanged(rebuilt);
           this.render();
         }
       },
